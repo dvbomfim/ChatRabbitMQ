@@ -2,14 +2,25 @@ package br.ufs.dcomp.ChatRabbitMQ;
 
 import com.google.protobuf.ByteString;
 import com.rabbitmq.client.*;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
 
@@ -18,6 +29,11 @@ public class Chat {
     private static final String EXCHANGE_PREFIX = "grupo.";
     private static final DateTimeFormatter FMT_DATA = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     private static final DateTimeFormatter FMT_HORA = DateTimeFormatter.ofPattern("HH:mm");
+
+    // Credenciais e porta da API HTTP de Gerenciamento do RabbitMQ (etapa 5).
+    private static final String MGMT_USER = "admin";
+    private static final String MGMT_PASS = "password";
+    private static final int MGMT_PORT = 15672;
 
     // Quorum Queue: replicação em 3 nós (fator configurado na etapa 4).
     // durable=true é obrigatório para quorum queues.
@@ -30,7 +46,7 @@ public class Chat {
     public static void main(String[] argv) throws Exception {
         // Aceita o endereço do servidor (ou NLB) como argumento opcional.
         // Uso: java -jar Chat.jar <host>
-        String host = argv.length > 0 ? argv[0] : "18.206.187.39";
+        String host = argv.length > 0 ? argv[0] : "44.222.167.59";
 
         ConnectionFactory factory = new ConnectionFactory();
         factory.setHost(host);
@@ -139,7 +155,7 @@ public class Chat {
 
             // Comando de administração
             if (input.startsWith("!")) {
-                handleCommand(channel, connection, usuario, input.substring(1).trim(), destinatario, ehGrupo);
+                handleCommand(channel, connection, usuario, input.substring(1).trim(), destinatario, ehGrupo, host);
                 System.out.print(prompt(destinatario[0], ehGrupo[0]));
                 System.out.flush();
                 continue;
@@ -185,7 +201,7 @@ public class Chat {
     }
 
     private static void handleCommand(Channel channel, Connection connection, String usuario,
-            String cmd, String[] destinatario, boolean[] ehGrupo) throws IOException {
+            String cmd, String[] destinatario, boolean[] ehGrupo, String host) throws IOException {
 
         // split com limite 2: partes[0]=comando, partes[1]=resto dos argumentos
         String[] partes = cmd.split("\\s+", 2);
@@ -313,8 +329,71 @@ public class Chat {
                 // prompt já é impresso pelo caller; não retorna aqui para não duplicar
                 break;
             }
+            case "listUsers": {
+                if (partes.length < 2 || partes[1].isBlank()) {
+                    System.out.println("Uso: !listUsers <grupo>");
+                    return;
+                }
+                String grupo = partes[1].trim();
+                try {
+                    String path = "/api/exchanges/%2F/"
+                            + URLEncoder.encode(EXCHANGE_PREFIX + grupo, StandardCharsets.UTF_8)
+                            + "/bindings/source";
+                    JSONArray bindings = new JSONArray(mgmtGet(host, path));
+                    List<String> usuarios = new ArrayList<>();
+                    for (int i = 0; i < bindings.length(); i++) {
+                        JSONObject binding = bindings.getJSONObject(i);
+                        if ("queue".equals(binding.optString("destination_type"))) {
+                            usuarios.add(binding.getString("destination"));
+                        }
+                    }
+                    System.out.println(String.join(", ", usuarios));
+                } catch (Exception e) {
+                    System.out.println("Erro ao listar usuários do grupo: " + e.getMessage());
+                }
+                break;
+            }
+            case "listGroups": {
+                try {
+                    String path = "/api/queues/%2F/"
+                            + URLEncoder.encode(usuario, StandardCharsets.UTF_8)
+                            + "/bindings";
+                    JSONArray bindings = new JSONArray(mgmtGet(host, path));
+                    List<String> grupos = new ArrayList<>();
+                    for (int i = 0; i < bindings.length(); i++) {
+                        String source = bindings.getJSONObject(i).optString("source", "");
+                        if (source.startsWith(EXCHANGE_PREFIX)) {
+                            grupos.add(source.substring(EXCHANGE_PREFIX.length()));
+                        }
+                    }
+                    System.out.println(String.join(", ", grupos));
+                } catch (Exception e) {
+                    System.out.println("Erro ao listar grupos: " + e.getMessage());
+                }
+                break;
+            }
             default:
                 System.out.println("Comando desconhecido: !" + comando);
         }
+    }
+
+    // Chama a API HTTP de Gerenciamento do RabbitMQ (porta 15672) com autenticação básica.
+    private static String mgmtGet(String host, String path) throws IOException, InterruptedException {
+        String credenciais = Base64.getEncoder()
+                .encodeToString((MGMT_USER + ":" + MGMT_PASS).getBytes(StandardCharsets.UTF_8));
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://" + host + ":" + MGMT_PORT + path))
+                .header("Authorization", "Basic " + credenciais)
+                .GET()
+                .build();
+
+        HttpResponse<String> response = HttpClient.newHttpClient()
+                .send(request, HttpResponse.BodyHandlers.ofString());
+
+        if (response.statusCode() >= 400) {
+            throw new IOException("API de gerenciamento retornou status " + response.statusCode());
+        }
+        return response.body();
     }
 }
