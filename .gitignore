@@ -1,0 +1,6 @@
+# Chaves SSH privadas
+*.pem
+*.ppk
+
+# Build do Maven
+target/
