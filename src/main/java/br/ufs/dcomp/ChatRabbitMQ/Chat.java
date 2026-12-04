@@ -19,7 +19,7 @@ public class Chat {
 
     public static void main(String[] argv) throws Exception {
         ConnectionFactory factory = new ConnectionFactory();
-        factory.setHost("18.206.187.39");
+        factory.setHost("18.207.155.56");
         factory.setUsername("admin");
         factory.setPassword("password");
         factory.setVirtualHost("/");
